@@ -1,0 +1,419 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<title>Test Player v5 (40×15 WebGL)</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: #0d0d0d; color: #eee; font-family: system-ui, -apple-system, sans-serif;
+    height: 100vh; display: flex; flex-direction: column; overflow: hidden; user-select: none;
+  }
+  .toolbar {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+    padding: 10px 14px; background: #181818; border-bottom: 1px solid #2e2e2e; font-size: 13px;
+  }
+  .btn, input[type="text"] {
+    padding: 6px 10px; border-radius: 6px; border: 1px solid #444;
+    background: #252525; color: #fff; font-size: 13px;
+  }
+  .btn { cursor: pointer; font-weight: 600; }
+  .btn:hover { background: #333; }
+  .btn.active { background: #166534; border-color: #22c55e; }
+  input[type="text"] { width: 190px; outline: none; }
+  input[type="text"]:focus { border-color: #3b82f6; }
+  label.range-wrap { display: flex; align-items: center; gap: 6px; color: #ccc; }
+  .stage {
+    flex: 1; position: relative; display: flex; align-items: center; justify-content: center;
+    background: #000; overflow: hidden; min-height: 0;
+  }
+  .stage.dragover { outline: 3px dashed #3b82f6; outline-offset: -8px; }
+  canvas { max-width: 100%; max-height: 100%; object-fit: contain; display: block; }
+  .placeholder {
+    position: absolute; text-align: center; color: #888; pointer-events: none; line-height: 1.7;
+  }
+  .controls {
+    display: flex; align-items: center; gap: 10px;
+    padding: 10px 14px; background: #161616; border-top: 1px solid #2a2a2a;
+  }
+  #seek { flex: 1; cursor: pointer; }
+  #time { font-family: ui-monospace, Consolas, monospace; font-size: 12px; color: #bbb; min-width: 110px; text-align: center; }
+  #vol { width: 80px; cursor: pointer; }
+  /* Giữ video hiển thị tối thiểu 1px để Chrome không dừng bộ giải mã phần cứng */
+  #vid { position: fixed; width: 2px; height: 2px; opacity: 0.001; pointer-events: none; left: 0; top: 0; }
+  #status { margin-left: auto; font-size: 12px; color: #9ca3af; }
+</style>
+</head>
+<body>
+  <div class="toolbar">
+    <button class="btn" id="pickBtn">📂 Chọn MP4</button>
+    <input type="file" id="fileInput" accept="video/*" hidden>
+    <input type="text" id="passInput" placeholder="Nhập Passphrase...">
+    <button class="btn active" id="toggleBtn">🟢 Giải mã: BẬT (Alt+U)</button>
+    <label class="range-wrap">
+      Mịn viền:
+      <input type="range" id="seamRange" min="0" max="6" step="0.5" value="1.5">
+      <span id="seamVal">1.5px</span>
+    </label>
+    <span id="status">Kéo thả file MP4 vào khung đen để test</span>
+  </div>
+
+  <div class="stage" id="stage">
+    <canvas id="glCanvas"></canvas>
+    <div class="placeholder" id="placeholder">
+      <div style="font-size:18px; color:#ccc; font-weight:600;">Kéo thả file upload_drive_v5.mp4 vào đây</div>
+      <div>Phím tắt: Space (Phát/Dừng) · ←/→ (Tua 5s) · Alt+U (Bật/Tắt giải mã) · Alt+[ / ] (Chỉnh mịn viền) · F (Toàn màn hình)</div>
+    </div>
+  </div>
+
+  <div class="controls">
+    <button class="btn" id="playBtn">▶</button>
+    <input type="range" id="seek" min="0" max="100" step="0.05" value="0">
+    <span id="time">00:00 / 00:00</span>
+    <span style="font-size:12px;">🔊</span>
+    <input type="range" id="vol" min="0" max="1" step="0.05" value="1">
+    <button class="btn" id="fsBtn">⛶</button>
+  </div>
+
+  <video id="vid" playsinline></video>
+
+<script>
+(() => {
+  const COLS = 40, ROWS = 15;
+  const K = new Uint32Array([
+    0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+    0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+    0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+    0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+    0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+    0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+    0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+    0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
+  ]);
+
+  // Pure-JS SHA-256 (không phụ thuộc crypto.subtle khi mở file:///)
+  function sha256FirstU32(str) {
+    const bytes = new TextEncoder().encode(str);
+    const paddedLen = Math.ceil((bytes.length + 9) / 64) * 64;
+    const buf = new Uint8Array(paddedLen);
+    buf.set(bytes);
+    buf[bytes.length] = 0x80;
+    const view = new DataView(buf.buffer);
+    const bitLen = bytes.length * 8;
+    view.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false);
+    view.setUint32(paddedLen - 4, bitLen >>> 0, false);
+
+    let h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a;
+    let h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19;
+    const w = new Uint32Array(64);
+    const rotr = (x, n) => (x >>> n) | (x << (32 - n));
+
+    for (let off = 0; off < paddedLen; off += 64) {
+      for (let i = 0; i < 16; i++) w[i] = view.getUint32(off + i * 4, false);
+      for (let i = 16; i < 64; i++) {
+        const s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3);
+        const s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+        w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+      }
+      let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
+      for (let i = 0; i < 64; i++) {
+        const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+        const ch = (e & f) ^ (~e & g);
+        const t1 = (h + S1 + ch + K[i] + w[i]) >>> 0;
+        const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+        const maj = (a & b) ^ (a & c) ^ (b & c);
+        const t2 = (S0 + maj) >>> 0;
+        h = g; g = f; f = e; e = (d + t1) >>> 0;
+        d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+      }
+      h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0;
+      h4 = (h4 + e) >>> 0; h5 = (h5 + f) >>> 0; h6 = (h6 + g) >>> 0; h7 = (h7 + h) >>> 0;
+    }
+    return h0 >>> 0;
+  }
+
+  function mulberry32(seed) {
+    let a = seed >>> 0;
+    return () => {
+      a = (a + 0x6D2B79F5) >>> 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return (t ^ (t >>> 14)) >>> 0;
+    };
+  }
+
+  function buildLut(passphrase) {
+    const total = COLS * ROWS;
+    const rng = mulberry32(sha256FirstU32(passphrase));
+    const perm = Array.from({ length: total }, (_, i) => i);
+    for (let i = total - 1; i > 0; i--) {
+      const j = rng() % (i + 1);
+      [perm[i], perm[j]] = [perm[j], perm[i]];
+    }
+    const flags = new Uint8Array(total);
+    for (let i = 0; i < total; i++) flags[i] = rng() & 7;
+
+    const lutData = new Uint8Array(total * 4);
+    for (let dst = 0; dst < total; dst++) {
+      const src = perm[dst];
+      lutData[src * 4 + 0] = dst % COLS;
+      lutData[src * 4 + 1] = Math.floor(dst / COLS);
+      lutData[src * 4 + 2] = flags[dst];
+      lutData[src * 4 + 3] = 255;
+    }
+    return lutData;
+  }
+
+  const canvas = document.getElementById('glCanvas');
+  const vid = document.getElementById('vid');
+  const stage = document.getElementById('stage');
+  const placeholder = document.getElementById('placeholder');
+  const passInput = document.getElementById('passInput');
+  const toggleBtn = document.getElementById('toggleBtn');
+  const seamRange = document.getElementById('seamRange');
+  const seamVal = document.getElementById('seamVal');
+  const statusEl = document.getElementById('status');
+  const playBtn = document.getElementById('playBtn');
+  const seek = document.getElementById('seek');
+  const timeEl = document.getElementById('time');
+  const vol = document.getElementById('vol');
+  const fileInput = document.getElementById('fileInput');
+
+  passInput.value = localStorage.getItem('test_v5_pass') || 'mat-khau-bi-mat-123';
+  let enabled = true;
+  let currentBlobUrl = null;
+
+  const gl = canvas.getContext('webgl', { alpha: false, antialias: false, powerPreference: 'high-performance' });
+  const vsSrc = `
+    attribute vec2 a_pos;
+    varying vec2 v_uv;
+    void main() {
+      gl_Position = vec4(a_pos, 0.0, 1.0);
+      v_uv = vec2((a_pos.x + 1.0) * 0.5, (1.0 - a_pos.y) * 0.5);
+    }
+  `;
+  const fsSrc = `
+    #ifdef GL_FRAGMENT_PRECISION_HIGH
+    precision highp float;
+    #else
+    precision mediump float;
+    #endif
+    varying vec2 v_uv;
+    uniform sampler2D u_video;
+    uniform sampler2D u_lut;
+    uniform vec2 u_grid;
+    uniform vec2 u_res;
+    uniform float u_seam;
+    uniform float u_enabled;
+
+    vec3 sampleDecodedPx(vec2 px) {
+      vec2 tileSize = u_res / u_grid;
+      vec2 p = clamp(px, vec2(0.5), u_res - 0.5);
+      vec2 tile = clamp(floor(p / tileSize), vec2(0.0), u_grid - 1.0);
+      vec2 localPx = clamp(p - tile * tileSize, vec2(0.5), tileSize - 0.5);
+      vec2 localUv = localPx / tileSize;
+
+      vec4 lut = texture2D(u_lut, (tile + 0.5) / u_grid);
+      vec2 srcTile = floor(lut.rg * 255.0 + 0.5);
+      float f = floor(lut.b * 255.0 + 0.5);
+
+      float flipX = mod(f, 2.0); f = floor(f * 0.5);
+      float flipY = mod(f, 2.0); f = floor(f * 0.5);
+      float invert = mod(f, 2.0);
+
+      if (flipX > 0.5) localUv.x = 1.0 - localUv.x;
+      if (flipY > 0.5) localUv.y = 1.0 - localUv.y;
+
+      vec3 rgb = texture2D(u_video, (srcTile + localUv) / u_grid).rgb;
+      if (invert > 0.5) rgb = 1.0 - rgb;
+      return rgb;
+    }
+
+    void main() {
+      if (u_enabled < 0.5) {
+        gl_FragColor = vec4(texture2D(u_video, v_uv).rgb, 1.0);
+        return;
+      }
+      vec2 tileSize = u_res / u_grid;
+      vec2 p = v_uv * u_res;
+      vec2 tile = clamp(floor(p / tileSize), vec2(0.0), u_grid - 1.0);
+      vec2 local = p - tile * tileSize;
+      float m = min(u_seam, min(tileSize.x, tileSize.y) * 0.25);
+
+      float x0 = p.x, x1 = p.x, tx = 0.0;
+      if (m > 0.01) {
+        if (local.x < m && tile.x > 0.5) {
+          float sx = tile.x * tileSize.x; x0 = sx - m; x1 = sx + m; tx = (p.x - x0) / (2.0 * m);
+        } else if (local.x > tileSize.x - m && tile.x < u_grid.x - 1.5) {
+          float sx = (tile.x + 1.0) * tileSize.x; x0 = sx - m; x1 = sx + m; tx = (p.x - x0) / (2.0 * m);
+        }
+      }
+      float y0 = p.y, y1 = p.y, ty = 0.0;
+      if (m > 0.01) {
+        if (local.y < m && tile.y > 0.5) {
+          float sy = tile.y * tileSize.y; y0 = sy - m; y1 = sy + m; ty = (p.y - y0) / (2.0 * m);
+        } else if (local.y > tileSize.y - m && tile.y < u_grid.y - 1.5) {
+          float sy = (tile.y + 1.0) * tileSize.y; y0 = sy - m; y1 = sy + m; ty = (p.y - y0) / (2.0 * m);
+        }
+      }
+
+      vec3 rgb;
+      if (tx <= 0.0 && ty <= 0.0) rgb = sampleDecodedPx(vec2(x0, y0));
+      else if (ty <= 0.0) rgb = mix(sampleDecodedPx(vec2(x0, y0)), sampleDecodedPx(vec2(x1, y0)), tx);
+      else if (tx <= 0.0) rgb = mix(sampleDecodedPx(vec2(x0, y0)), sampleDecodedPx(vec2(x0, y1)), ty);
+      else {
+        vec3 c00 = sampleDecodedPx(vec2(x0, y0)), c10 = sampleDecodedPx(vec2(x1, y0));
+        vec3 c01 = sampleDecodedPx(vec2(x0, y1)), c11 = sampleDecodedPx(vec2(x1, y1));
+        rgb = mix(mix(c00, c10, tx), mix(c01, c11, tx), ty);
+      }
+      gl_FragColor = vec4(rgb, 1.0);
+    }
+  `;
+
+  function compile(t, s) { const sh = gl.createShader(t); gl.shaderSource(sh, s); gl.compileShader(sh); return sh; }
+  const prog = gl.createProgram();
+  gl.attachShader(prog, compile(gl.VERTEX_SHADER, vsSrc));
+  gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fsSrc));
+  gl.linkProgram(prog);
+  gl.useProgram(prog);
+
+  const buf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+  const posLoc = gl.getAttribLocation(prog, 'a_pos');
+  gl.enableVertexAttribArray(posLoc);
+  gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 0, 0);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+
+  const lutTex = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE1);
+  gl.bindTexture(gl.TEXTURE_2D, lutTex);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+
+  const vidTex = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_2D, vidTex);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+
+  const resLoc = gl.getUniformLocation(prog, 'u_res');
+  const seamLoc = gl.getUniformLocation(prog, 'u_seam');
+  const enabledLoc = gl.getUniformLocation(prog, 'u_enabled');
+  gl.uniform1i(gl.getUniformLocation(prog, 'u_video'), 0);
+  gl.uniform1i(gl.getUniformLocation(prog, 'u_lut'), 1);
+  gl.uniform2f(gl.getUniformLocation(prog, 'u_grid'), COLS, ROWS);
+  gl.uniform1f(seamLoc, Number(seamRange.value));
+  gl.uniform1f(enabledLoc, 1.0);
+
+  function updatePass() {
+    const pass = passInput.value;
+    localStorage.setItem('test_v5_pass', pass);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, lutTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, COLS, ROWS, 0, gl.RGBA, gl.UNSIGNED_BYTE, buildLut(pass));
+    drawFrame();
+  }
+  updatePass();
+
+  function drawFrame() {
+    if (vid.readyState < 2 || !vid.videoWidth) return;
+    if (canvas.width !== vid.videoWidth || canvas.height !== vid.videoHeight) {
+      canvas.width = vid.videoWidth;
+      canvas.height = vid.videoHeight;
+      statusEl.textContent = `${vid.videoWidth}×${vid.videoHeight} · WebGL 40×15`;
+    }
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    gl.uniform2f(resLoc, canvas.width, canvas.height);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, vidTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, vid);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  }
+
+  function loop() {
+    drawFrame();
+    if ('requestVideoFrameCallback' in vid) vid.requestVideoFrameCallback(loop);
+    else requestAnimationFrame(loop);
+  }
+
+  function loadFile(file) {
+    if (!file) return;
+    if (currentBlobUrl) URL.revokeObjectURL(currentBlobUrl);
+    currentBlobUrl = URL.createObjectURL(file);
+    vid.src = currentBlobUrl;
+    placeholder.style.display = 'none';
+    statusEl.textContent = `Đang nạp: ${file.name}`;
+    vid.play().catch(() => {});
+  }
+
+  const fmtTime = (s) => {
+    if (!isFinite(s)) return '00:00';
+    const m = Math.floor(s / 60), sec = Math.floor(s % 60);
+    return `${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
+  };
+
+  function setEnabled(v) {
+    enabled = v;
+    gl.uniform1f(enabledLoc, enabled ? 1.0 : 0.0);
+    toggleBtn.textContent = enabled ? '🟢 Giải mã: BẬT (Alt+U)' : '⚪ Giải mã: TẮT (Alt+U)';
+    toggleBtn.classList.toggle('active', enabled);
+    drawFrame();
+  }
+
+  function setSeam(v) {
+    const val = Math.max(0, Math.min(6, Math.round(v * 10) / 10));
+    seamRange.value = val;
+    seamVal.textContent = `${val.toFixed(1)}px`;
+    gl.uniform1f(seamLoc, val);
+    drawFrame();
+  }
+
+  document.getElementById('pickBtn').onclick = () => fileInput.click();
+  fileInput.onchange = () => loadFile(fileInput.files[0]);
+  passInput.oninput = updatePass;
+  toggleBtn.onclick = () => setEnabled(!enabled);
+  seamRange.oninput = () => setSeam(Number(seamRange.value));
+
+  playBtn.onclick = () => (vid.paused ? vid.play() : vid.pause());
+  vid.onplay = () => { playBtn.textContent = '⏸'; loop(); };
+  vid.onpause = () => { playBtn.textContent = '▶'; drawFrame(); };
+  vid.onloadeddata = () => { drawFrame(); seek.max = vid.duration || 100; };
+  vid.ontimeupdate = () => {
+    if (!isNaN(vid.duration)) {
+      seek.max = vid.duration;
+      seek.value = vid.currentTime;
+      timeEl.textContent = `${fmtTime(vid.currentTime)} / ${fmtTime(vid.duration)}`;
+    }
+  };
+  vid.onseeked = drawFrame;
+  seek.oninput = () => { vid.currentTime = Number(seek.value); };
+  vol.oninput = () => { vid.volume = Number(vol.value); };
+  document.getElementById('fsBtn').onclick = () => {
+    if (document.fullscreenElement) document.exitFullscreen();
+    else document.body.requestFullscreen();
+  };
+
+  stage.onclick = () => { if (vid.src) (vid.paused ? vid.play() : vid.pause()); };
+  ['dragover', 'dragenter'].forEach(ev => stage.addEventListener(ev, e => { e.preventDefault(); stage.classList.add('dragover'); }));
+  ['dragleave', 'drop'].forEach(ev => stage.addEventListener(ev, e => { e.preventDefault(); stage.classList.remove('dragover'); }));
+  stage.addEventListener('drop', e => loadFile(e.dataTransfer.files[0]));
+
+  window.addEventListener('keydown', e => {
+    if (document.activeElement === passInput) return;
+    if (e.altKey && e.code === 'KeyU') { e.preventDefault(); setEnabled(!enabled); }
+    else if (e.altKey && e.code === 'BracketLeft') { e.preventDefault(); setSeam(Number(seamRange.value) - 0.5); }
+    else if (e.altKey && e.code === 'BracketRight') { e.preventDefault(); setSeam(Number(seamRange.value) + 0.5); }
+    else if (e.code === 'Space') { e.preventDefault(); vid.paused ? vid.play() : vid.pause(); }
+    else if (e.code === 'ArrowRight') { vid.currentTime = Math.min(vid.duration || 0, vid.currentTime + 5); }
+    else if (e.code === 'ArrowLeft') { vid.currentTime = Math.max(0, vid.currentTime - 5); }
+    else if (e.code === 'KeyF') { document.fullscreenElement ? document.exitFullscreen() : document.body.requestFullscreen(); }
+  });
+})();
+</script>
+</body>
+</html>
